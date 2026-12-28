@@ -1,8 +1,15 @@
 // Pre Tanca - Jual Beli Barang Bekas (Kelompok 6)
-// Satu file: tempel ke lib/main.dart, lalu jalankan: flutter run -d chrome
-// Data masih disimpan di memori (hilang saat refresh). Nanti diganti SQLite.
+// Tempel SELURUH isi file ini ke lib/main.dart, lalu: flutter run -d chrome
+// Tersambung ke Supabase: barang + foto. Login/pesanan/ulasan masih di memori.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'dart:typed_data';
+
+import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
+
+import 'supabase_service.dart';
 
 const kPlum = Color(0xFF4A1B3A);
 const kPink = Color(0xFFFFBBCC);
@@ -10,7 +17,21 @@ const kRose = Color(0xFFE8869A);
 const kBlush = Color(0xFFFFEFF4);
 const kLine = Color(0xFFE5C8D2);
 
-void main() => runApp(const PreTancaApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Svc.init();
+  // Saat aplikasi dibuka: login sebentar sebagai penjual untuk memuat barang
+  // dari Supabase, lalu keluar lagi.
+  try {
+    final e = await Svc.masuk('rani@gmail.com', '123456', 'admin');
+    debugPrint('LOGIN AWAL: ${e ?? "sukses"}');
+    await app.muatBarang();
+    await Svc.keluar();
+  } catch (ex) {
+    debugPrint('GAGAL MEMUAT DATA AWAL: $ex');
+  }
+  runApp(const PreTancaApp());
+}
 
 class PreTancaApp extends StatelessWidget {
   const PreTancaApp({super.key});
@@ -38,6 +59,7 @@ class Barang {
   int id, harga, stok;
   String nama, kategori, kondisi, deskripsi;
   bool foto;
+  String? fotoUrl; // link foto di Supabase Storage (null = belum ada link)
   Barang(
     this.id,
     this.nama,
@@ -180,6 +202,40 @@ class AppState extends ChangeNotifier {
     final t = r.fold<int>(0, (a, x) => a + x.rating);
     return (t / r.length).toStringAsFixed(1);
   }
+
+  // Memuat daftar barang dari tabel Supabase.
+  // Kalau gagal, data contoh di atas tetap dipakai.
+  Future<void> muatBarang() async {
+    try {
+      final rows = await Supabase.instance.client
+          .from('barang')
+          .select('*, kategori(nama_kategori)')
+          .order('id');
+      final baru = <Barang>[];
+      for (final r in rows) {
+        final kt = r['kategori'];
+        baru.add(
+          Barang(
+            (r['id'] as num).toInt(),
+            r['nama'] as String,
+            kt is Map ? kt['nama_kategori'] as String : 'Elektronik',
+            r['kondisi'] as String,
+            (r['harga'] as num).toInt(),
+            (r['stok'] as num).toInt(),
+            (r['deskripsi'] ?? '') as String,
+            true,
+          )..fotoUrl = r['foto_url'] as String?,
+        );
+      }
+      barang
+        ..clear()
+        ..addAll(baru);
+      notifyListeners();
+      debugPrint('BARANG DIMUAT DARI SUPABASE: ${baru.length}');
+    } catch (e) {
+      debugPrint('GAGAL MUAT BARANG: $e');
+    }
+  }
 }
 
 final app = AppState();
@@ -303,19 +359,28 @@ Widget box(Widget child, {VoidCallback? onTap, Color? color}) => Padding(
   ),
 );
 
-Widget foto(bool ada, {double s = 64}) => Container(
+// Foto kecil barang. Kalau ada link (url) dari Supabase Storage, foto asli ditampilkan.
+Widget foto(bool ada, {double s = 64, String? url}) => Container(
   width: s,
   height: s,
+  clipBehavior: Clip.antiAlias,
   decoration: BoxDecoration(
     color: ada ? kBlush : Colors.white,
     borderRadius: BorderRadius.circular(12),
     border: Border.all(color: kRose),
   ),
-  child: Icon(
-    ada ? Icons.image : Icons.image_not_supported_outlined,
-    color: kRose,
-    size: s / 2.2,
-  ),
+  child: url != null
+      ? Image.network(
+          url,
+          fit: BoxFit.cover,
+          errorBuilder: (c, e, st) =>
+              Icon(Icons.broken_image_outlined, color: kRose, size: s / 2.2),
+        )
+      : Icon(
+          ada ? Icons.image : Icons.image_not_supported_outlined,
+          color: kRose,
+          size: s / 2.2,
+        ),
 );
 
 Widget badge(String t) => Container(
@@ -844,7 +909,7 @@ class _HomeState extends State<HomePage> {
           (b) => box(
             Row(
               children: [
-                foto(b.foto),
+                foto(b.foto, url: b.fotoUrl),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -880,12 +945,27 @@ class DetailPage extends StatelessWidget {
       children: [
         Container(
           height: 170,
+          clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: kBlush,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: kRose),
           ),
-          child: const Center(child: Icon(Icons.image, size: 64, color: kRose)),
+          child: b.fotoUrl != null
+              ? Image.network(
+                  b.fotoUrl!,
+                  fit: BoxFit.cover,
+                  width: double.infinity,
+                  height: 170,
+                  errorBuilder: (c, e, st) => const Center(
+                    child: Icon(
+                      Icons.broken_image_outlined,
+                      size: 64,
+                      color: kRose,
+                    ),
+                  ),
+                )
+              : const Center(child: Icon(Icons.image, size: 64, color: kRose)),
         ),
         const SizedBox(height: 12),
         Text(
@@ -1076,7 +1156,7 @@ class _OrderState extends State<OrderPage> {
         box(
           Row(
             children: [
-              foto(b.foto),
+              foto(b.foto, url: b.fotoUrl),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -1172,12 +1252,14 @@ class _OrdersState extends State<OrdersPage> {
     var list = app.admin
         ? app.pesanan.toList()
         : app.pesanan.where((o) => o.userId == app.user!.id).toList();
-    if (f == 'Berjalan')
+    if (f == 'Berjalan') {
       list = list
           .where((o) => o.status == 'Dipesan' || o.status == 'Dikonfirmasi')
           .toList();
-    if (f == 'Selesai')
+    }
+    if (f == 'Selesai') {
       list = list.where((o) => o.status == 'Selesai').toList();
+    }
     list = list.reversed.toList();
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1204,7 +1286,8 @@ class _OrdersState extends State<OrdersPage> {
             child: Center(child: Text('Belum ada pesanan')),
           ),
         ...list.map((o) {
-          final b = app.barangById(o.barangId)!;
+          final b = app.barangById(o.barangId);
+          if (b == null) return const SizedBox();
           final nm = app.userById(o.userId)?.nama ?? '';
           final reviewed = app.ulasan.any(
             (x) => x.barangId == o.barangId && x.userId == o.userId,
@@ -1215,7 +1298,7 @@ class _OrdersState extends State<OrdersPage> {
               children: [
                 Row(
                   children: [
-                    foto(b.foto, s: 56),
+                    foto(b.foto, s: 56, url: b.fotoUrl),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -1355,7 +1438,7 @@ class _ODState extends State<OrderDetailPage> {
         box(
           Row(
             children: [
-              foto(b.foto),
+              foto(b.foto, url: b.fotoUrl),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -1515,8 +1598,25 @@ class _ItemsState extends State<ItemsPage> {
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: kPlum),
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(d);
+              try {
+                // Hapus juga di Supabase (perlu login sebagai penjual)
+                final errLogin = await Svc.masuk(
+                  app.user!.email,
+                  app.user!.password,
+                  'admin',
+                );
+                if (errLogin != null) throw Exception(errLogin);
+                await Supabase.instance.client
+                    .from('barang')
+                    .delete()
+                    .eq('id', b.id);
+              } catch (ex) {
+                if (!mounted) return;
+                toast(context, 'Gagal menghapus di database: $ex');
+                return;
+              }
               app.barang.remove(b);
               app.ulasan.removeWhere((x) => x.barangId == b.id);
               app.refresh();
@@ -1558,7 +1658,7 @@ class _ItemsState extends State<ItemsPage> {
           (b) => box(
             Row(
               children: [
-                foto(b.foto),
+                foto(b.foto, url: b.fotoUrl),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -1605,6 +1705,11 @@ class _FormState extends State<FormPage> {
   String kat = app.kategori.first, kond = 'Baik', err = '';
   bool adaFoto = false;
 
+  XFile? fotoBaru; // foto yang baru diambil kamera
+  Uint8List? fotoBytes; // isi foto untuk pratinjau
+  String? fotoUrl; // link foto lama (saat edit barang)
+  bool menyimpan = false;
+
   @override
   void initState() {
     super.initState();
@@ -1617,10 +1722,34 @@ class _FormState extends State<FormPage> {
       kat = b.kategori;
       kond = b.kondisi;
       adaFoto = b.foto;
+      fotoUrl = b.fotoUrl;
     }
   }
 
-  void simpan() {
+  // Tombol kamera: ambil foto, simpan untuk pratinjau
+  Future<void> ambilFoto() async {
+    try {
+      final f = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1024,
+        imageQuality: 75,
+      );
+      if (f == null) return;
+      final bytes = await f.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        fotoBaru = f;
+        fotoBytes = bytes;
+        adaFoto = true;
+        err = '';
+      });
+    } catch (ex) {
+      if (!mounted) return;
+      setState(() => err = 'Kamera tidak bisa dibuka: $ex');
+    }
+  }
+
+  Future<void> simpan() async {
     final h = int.tryParse(harga.text.trim()),
         s = int.tryParse(stok.text.trim());
     String m = '';
@@ -1637,23 +1766,88 @@ class _FormState extends State<FormPage> {
       setState(() => err = m);
       return;
     }
-    if (widget.id == null) {
-      final id = app.barang.isEmpty
-          ? 1
-          : app.barang.map((x) => x.id).reduce((a, c) => a > c ? a : c) + 1;
-      app.barang.add(
-        Barang(id, nama.text.trim(), kat, kond, h!, s!, desk.text.trim(), true),
+
+    setState(() {
+      err = '';
+      menyimpan = true;
+    });
+
+    try {
+      // 1) Login ke Supabase sebagai penjual (login aplikasi ini masih di memori)
+      final errLogin = await Svc.masuk(
+        app.user!.email,
+        app.user!.password,
+        'admin',
       );
-    } else {
-      final b = app.barangById(widget.id!)!;
-      b.nama = nama.text.trim();
-      b.kategori = kat;
-      b.kondisi = kond;
-      b.harga = h!;
-      b.stok = s!;
-      b.deskripsi = desk.text.trim();
-      b.foto = true;
+      if (errLogin != null) throw Exception(errLogin);
+
+      // 2) Unggah foto baru (kalau ada) ke Storage
+      String? url = fotoUrl;
+      if (fotoBaru != null) {
+        url = await Svc.uploadFoto(fotoBaru!);
+      }
+
+      // 3) Simpan data barang ke tabel Supabase
+      final sb = Supabase.instance.client;
+      final kt = await sb
+          .from('kategori')
+          .select('id')
+          .eq('nama_kategori', kat)
+          .single();
+      final data = {
+        'kategori_id': kt['id'],
+        'nama': nama.text.trim(),
+        'deskripsi': desk.text.trim(),
+        'kondisi': kond,
+        'harga': h,
+        'stok': s,
+        'foto_url': url,
+      };
+
+      int idBaru;
+      if (widget.id == null) {
+        final row = await sb.from('barang').insert(data).select().single();
+        idBaru = (row['id'] as num).toInt();
+      } else {
+        await sb.from('barang').update(data).eq('id', widget.id!);
+        idBaru = widget.id!;
+      }
+
+      // 4) Perbarui daftar di aplikasi
+      if (widget.id == null) {
+        app.barang.add(
+          Barang(
+            idBaru,
+            nama.text.trim(),
+            kat,
+            kond,
+            h!,
+            s!,
+            desk.text.trim(),
+            true,
+          )..fotoUrl = url,
+        );
+      } else {
+        final b = app.barangById(widget.id!)!;
+        b.nama = nama.text.trim();
+        b.kategori = kat;
+        b.kondisi = kond;
+        b.harga = h!;
+        b.stok = s!;
+        b.deskripsi = desk.text.trim();
+        b.foto = true;
+        b.fotoUrl = url;
+      }
+    } catch (ex) {
+      if (!mounted) return;
+      setState(() {
+        menyimpan = false;
+        err = 'Gagal menyimpan: $ex';
+      });
+      return;
     }
+
+    if (!mounted) return;
     toast(context, 'Data barang disimpan');
     app.pop();
   }
@@ -1693,33 +1887,50 @@ class _FormState extends State<FormPage> {
       const SizedBox(height: 12),
       Container(
         height: 130,
+        clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: adaFoto ? kBlush : Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: kRose),
         ),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                adaFoto ? Icons.check_circle : Icons.photo_camera_outlined,
-                size: 40,
-                color: kRose,
+        child: fotoBytes != null
+            ? Image.memory(
+                fotoBytes!,
+                fit: BoxFit.cover,
+                width: double.infinity,
+              )
+            : fotoUrl != null
+            ? Image.network(
+                fotoUrl!,
+                fit: BoxFit.cover,
+                width: double.infinity,
+                errorBuilder: (c, e, st) => const Center(
+                  child: Icon(Icons.broken_image_outlined, color: kRose),
+                ),
+              )
+            : Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      adaFoto
+                          ? Icons.check_circle
+                          : Icons.photo_camera_outlined,
+                      size: 40,
+                      color: kRose,
+                    ),
+                    Text(
+                      adaFoto
+                          ? 'Foto tersimpan (dari kamera)'
+                          : 'Belum ada foto',
+                      style: small,
+                    ),
+                  ],
+                ),
               ),
-              Text(
-                adaFoto ? 'Foto tersimpan (dari kamera)' : 'Belum ada foto',
-                style: small,
-              ),
-            ],
-          ),
-        ),
       ),
       const SizedBox(height: 8),
-      btn('Ambil Foto dengan Kamera', () {
-        setState(() => adaFoto = true);
-        toast(context, 'Foto diambil (simulasi kamera)');
-      }, outline: true),
+      btn('Ambil Foto dengan Kamera', ambilFoto, outline: true),
       if (err.isNotEmpty)
         Padding(
           padding: const EdgeInsets.only(top: 8),
@@ -1729,7 +1940,11 @@ class _FormState extends State<FormPage> {
           ),
         ),
       const SizedBox(height: 12),
-      btn('Simpan Data Barang', simpan, dark: true),
+      btn(
+        menyimpan ? 'Menyimpan...' : 'Simpan Data Barang',
+        menyimpan ? null : simpan,
+        dark: true,
+      ),
     ],
   );
 }
