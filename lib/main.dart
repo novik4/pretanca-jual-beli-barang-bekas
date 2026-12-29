@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
 
 import 'supabase_service.dart';
+import 'camera_capture.dart';
 
 const kPlum = Color(0xFF4A1B3A);
 const kPink = Color(0xFFFFBBCC);
@@ -2088,12 +2089,14 @@ class _ODState extends State<OrderDetailPage> {
 
   Future<void> ambilFotoUlasan() async {
     try {
-      final foto = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1280,
-        imageQuality: 75,
-      );
-      if (foto == null) return;
+      final foto = await ambilKamera();
+      if (foto == null) {
+        if (!mounted) return;
+        setState(
+          () => err = 'Kamera tidak dapat dibuka. Izinkan akses kamera pada browser atau perangkat.',
+        );
+        return;
+      }
       final bytes = await foto.readAsBytes();
       if (!mounted) return;
       setState(() {
@@ -2114,6 +2117,10 @@ class _ODState extends State<OrderDetailPage> {
     }
     if (kom.text.trim().length < 50) {
       setState(() => err = 'Ulasan minimal 50 karakter');
+      return;
+    }
+    if (fotoUlasan == null) {
+      setState(() => err = 'Foto ulasan wajib diambil langsung dari kamera');
       return;
     }
     setState(() => err = '');
@@ -2285,7 +2292,7 @@ class _ODState extends State<OrderDetailPage> {
                       children: [
                         Icon(Icons.camera_alt_outlined, size: 38, color: kRose),
                         SizedBox(height: 8),
-                        Text('Pilih foto ulasan'),
+                        Text('Ambil foto langsung dari kamera'),
                       ],
                     )
                   : ClipRRect(
@@ -2540,12 +2547,14 @@ class _FormState extends State<FormPage> {
   // Tombol kamera: ambil foto, simpan untuk pratinjau
   Future<void> ambilFoto() async {
     try {
-      final f = await ImagePicker().pickImage(
-        source: ImageSource.camera,
-        maxWidth: 1024,
-        imageQuality: 75,
-      );
-      if (f == null) return;
+      final f = await ambilKamera();
+      if (f == null) {
+        if (!mounted) return;
+        setState(
+          () => err = 'Kamera tidak dapat dibuka. Izinkan akses kamera pada browser atau perangkat.',
+        );
+        return;
+      }
       final bytes = await f.readAsBytes();
       if (!mounted) return;
       setState(() {
