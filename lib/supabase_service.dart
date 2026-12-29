@@ -15,7 +15,10 @@ SupabaseClient get sb => Supabase.instance.client;
 class Svc {
   // ---------- Mulai ----------
   static Future<void> init() async {
-    await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
+    await Supabase.initialize(
+      url: supabaseUrl,
+      publishableKey: supabaseAnonKey,
+    );
   }
 
   static Future<String?> _coba(Future<void> Function() f) async {
@@ -25,6 +28,9 @@ class Svc {
     } on PostgrestException catch (e) {
       if (e.code == '23503')
         return 'Data masih dipakai data lain, tidak bisa dihapus';
+      if (e.code == '42501') {
+        return 'Akun belum dapat disimpan: aktifkan policy/trigger users di Supabase';
+      }
       return e.message;
     } on AuthException catch (e) {
       return e.message;
@@ -66,17 +72,18 @@ class Svc {
     }
   }
 
-  // Register hanya membuat pembeli (role dipaksa 'pembeli' oleh database)
+  // Register membuat akun pembeli atau penjual sesuai pilihan.
   static Future<String?> daftar(
     String nama,
     String email,
-    String password,
-  ) async {
+    String password, {
+    String role = 'pembeli',
+  }) async {
     final err = await _coba(() async {
       await sb.auth.signUp(
         email: email,
         password: password,
-        data: {'nama': nama},
+        data: {'nama': nama, 'role': role},
       );
     });
     if (err != null) return err;
@@ -98,6 +105,14 @@ class Svc {
       return null;
     }
   }
+
+  static Future<String?> perbaruiProfil(String nama, String telepon) =>
+      _coba(() async {
+        await sb
+            .from('users')
+            .update({'nama': nama, 'telepon': telepon})
+            .eq('id', idSaya!);
+      });
 
   static String? get idSaya => sb.auth.currentUser?.id;
 
@@ -179,6 +194,42 @@ class Svc {
     await sb.rpc('maju_status', params: {'p_id': pesananId});
   });
 
+  // ---------- Alamat penerima ----------
+  static Future<List<Map<String, dynamic>>> alamat() => sb
+      .from('alamat_user')
+      .select()
+      .eq('user_id', idSaya!)
+      .order('is_default', ascending: false)
+      .order('id');
+
+  static Future<String?> simpanAlamat(Map<String, dynamic> data) =>
+      _coba(() async {
+        if (data['is_default'] == true) {
+          await sb
+              .from('alamat_user')
+              .update({'is_default': false})
+              .eq('user_id', idSaya!);
+        }
+        await sb.from('alamat_user').insert({...data, 'user_id': idSaya});
+      });
+
+  static Future<String> uploadFotoUlasan(XFile foto) async {
+    final bytes = await foto.readAsBytes();
+    final path =
+        'ulasan/${idSaya}_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    await sb.storage
+        .from('foto-ulasan')
+        .uploadBinary(
+          path,
+          bytes,
+          fileOptions: const FileOptions(
+            contentType: 'image/jpeg',
+            upsert: true,
+          ),
+        );
+    return sb.storage.from('foto-ulasan').getPublicUrl(path);
+  }
+
   // ---------- Ulasan ----------
   static Future<List<Map<String, dynamic>>> ulasan() =>
       sb.from('ulasan').select('*, users(nama)').order('id', ascending: false);
@@ -186,14 +237,17 @@ class Svc {
   static Future<String?> tambahUlasan(
     int barangId,
     int rating,
-    String komentar,
-  ) => _coba(() async {
-    await sb.from('ulasan').insert({
+    String komentar, {
+    String? fotoUrl,
+  }) => _coba(() async {
+    final data = <String, dynamic>{
       'barang_id': barangId,
       'user_id': idSaya,
       'rating': rating,
       'komentar': komentar,
-    });
+    };
+    if (fotoUrl != null) data['foto_url'] = fotoUrl;
+    await sb.from('ulasan').insert(data);
   });
 
   static Future<String?> hapusUlasan(int id) => _coba(() async {

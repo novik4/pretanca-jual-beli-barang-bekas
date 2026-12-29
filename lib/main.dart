@@ -20,16 +20,10 @@ const kLine = Color(0xFFE5C8D2);
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Svc.init();
-  // Saat aplikasi dibuka: login sebentar sebagai penjual untuk memuat barang
-  // dari Supabase, lalu keluar lagi.
-  try {
-    final e = await Svc.masuk('rani@gmail.com', '123456', 'admin');
-    debugPrint('LOGIN AWAL: ${e ?? "sukses"}');
-    await app.muatBarang();
-    await Svc.keluar();
-  } catch (ex) {
-    debugPrint('GAGAL MEMUAT DATA AWAL: $ex');
-  }
+  await app.muatBarang();
+  await app.muatPesanan();
+  await app.muatUlasan();
+  await app.muatAlamat();
   runApp(const PreTancaApp());
 }
 
@@ -52,7 +46,15 @@ class PreTancaApp extends StatelessWidget {
 class User {
   int id;
   String nama, email, role, password; // role: 'admin' (penjual) atau 'pembeli'
-  User(this.id, this.nama, this.email, this.role, this.password);
+  String? telepon;
+  User(
+    this.id,
+    this.nama,
+    this.email,
+    this.role,
+    this.password, {
+    this.telepon,
+  });
 }
 
 class Barang {
@@ -60,6 +62,7 @@ class Barang {
   String nama, kategori, kondisi, deskripsi;
   bool foto;
   String? fotoUrl; // link foto di Supabase Storage (null = belum ada link)
+  String? penjualId;
   Barang(
     this.id,
     this.nama,
@@ -72,8 +75,30 @@ class Barang {
   );
 }
 
+class Alamat {
+  int id;
+  String nama, telepon, wilayah, jalan, detail, label;
+  bool utama;
+  String? userId;
+  Alamat(
+    this.id,
+    this.nama,
+    this.telepon,
+    this.wilayah,
+    this.jalan,
+    this.detail,
+    this.label,
+    this.utama, {
+    this.userId,
+  });
+
+  String get ringkas =>
+      '$nama ($telepon)\n$jalan${detail.isEmpty ? '' : ', $detail'}\n$wilayah';
+}
+
 class Pesanan {
   int id, userId, barangId, jumlah, total;
+  String? pemesanId;
   String tanggal,
       status,
       metode,
@@ -95,8 +120,17 @@ class Pesanan {
 
 class Ulasan {
   int barangId, userId, rating;
+  String? authUserId;
+  String? fotoUrl;
   String komentar;
-  Ulasan(this.barangId, this.userId, this.rating, this.komentar);
+  Ulasan(
+    this.barangId,
+    this.userId,
+    this.rating,
+    this.komentar, {
+    this.authUserId,
+    this.fotoUrl,
+  });
 }
 
 class R {
@@ -110,6 +144,7 @@ class AppState extends ChangeNotifier {
   User? user;
   List<R> stack = [R('login')];
   final kategori = ['Elektronik', 'Pakaian', 'Buku', 'Perabot'];
+  final alamat = <Alamat>[];
   final users = <User>[
     User(1, 'Rani', 'rani@gmail.com', 'admin', '123456'),
     User(2, 'Chryl', 'pembeli@gmail.com', 'pembeli', '123456'),
@@ -156,12 +191,8 @@ class AppState extends ChangeNotifier {
       true,
     ),
   ];
-  final pesanan = <Pesanan>[
-    Pesanan(1, 2, 2, 1, 80000, '20 Nov 2026', 'Dipesan', 'COD', '', <String>[
-      '20 Nov, 10.15 - Pesanan dibuat',
-    ]),
-  ];
-  final ulasan = <Ulasan>[Ulasan(2, 2, 5, 'Sesuai deskripsi, penjual ramah.')];
+  final pesanan = <Pesanan>[];
+  final ulasan = <Ulasan>[];
 
   R get cur => stack.last;
   bool get admin => user?.role == 'admin';
@@ -207,24 +238,29 @@ class AppState extends ChangeNotifier {
   // Kalau gagal, data contoh di atas tetap dipakai.
   Future<void> muatBarang() async {
     try {
-      final rows = await Supabase.instance.client
+      var query = Supabase.instance.client
           .from('barang')
-          .select('*, kategori(nama_kategori)')
-          .order('id');
+          .select('*, kategori(nama_kategori)');
+      if (user != null && user!.role == 'admin' && Svc.idSaya != null) {
+        query = query.eq('penjual_id', Svc.idSaya!);
+      }
+      final rows = await query.order('id');
       final baru = <Barang>[];
       for (final r in rows) {
         final kt = r['kategori'];
         baru.add(
           Barang(
-            (r['id'] as num).toInt(),
-            r['nama'] as String,
-            kt is Map ? kt['nama_kategori'] as String : 'Elektronik',
-            r['kondisi'] as String,
-            (r['harga'] as num).toInt(),
-            (r['stok'] as num).toInt(),
-            (r['deskripsi'] ?? '') as String,
-            true,
-          )..fotoUrl = r['foto_url'] as String?,
+              (r['id'] as num).toInt(),
+              r['nama'] as String,
+              kt is Map ? kt['nama_kategori'] as String : 'Elektronik',
+              r['kondisi'] as String,
+              (r['harga'] as num).toInt(),
+              (r['stok'] as num).toInt(),
+              (r['deskripsi'] ?? '') as String,
+              true,
+            )
+            ..fotoUrl = r['foto_url'] as String?
+            ..penjualId = r['penjual_id'] as String?,
         );
       }
       barang
@@ -234,6 +270,163 @@ class AppState extends ChangeNotifier {
       debugPrint('BARANG DIMUAT DARI SUPABASE: ${baru.length}');
     } catch (e) {
       debugPrint('GAGAL MUAT BARANG: $e');
+    }
+  }
+
+  Future<void> muatPesanan() async {
+    try {
+      final rows = await Svc.pesanan();
+      final baru = <Pesanan>[];
+      for (final r in rows) {
+        final barangData = r['barang'];
+        final barangId = barangData is Map
+            ? (r['barang_id'] as num?)?.toInt()
+            : (r['barang_id'] as num?)?.toInt();
+        if (barangId == null) continue;
+
+        final jumlah = (r['jumlah'] as num?)?.toInt() ?? 1;
+        final harga = barangData is Map
+            ? (barangData['harga'] as num?)?.toInt() ?? 0
+            : 0;
+        final rawStatus = (r['status'] as String?) ?? 'Dipesan';
+        final status = rawStatus == 'dikonfirmasi'
+            ? 'Dikonfirmasi'
+            : rawStatus == 'selesai'
+            ? 'Selesai'
+            : rawStatus == 'dibatalkan'
+            ? 'Dibatalkan'
+            : 'Dipesan';
+        final total =
+            (r['total'] as num?)?.toInt() ??
+            (r['total_harga'] as num?)?.toInt() ??
+            harga * jumlah;
+        final userData = r['users'];
+        final nama = userData is Map ? userData['nama'] as String? : null;
+        if (nama != null) {
+          final existing = users.where((u) => u.nama == nama).toList();
+          if (existing.isEmpty) {
+            users.add(
+              User(
+                users.length + 1,
+                nama,
+                userData['email'] as String? ?? '',
+                'pembeli',
+                '',
+              ),
+            );
+          }
+        }
+        final pemesanList = users.where((u) => u.nama == nama).toList();
+        final pemesan = pemesanList.isEmpty ? null : pemesanList.first;
+        final o = Pesanan(
+          (r['id'] as num).toInt(),
+          pemesan?.id ?? app.user?.id ?? 1,
+          barangId,
+          jumlah,
+          total,
+          (r['created_at'] as String?)?.substring(0, 10) ?? tgl(),
+          status,
+          (r['metode'] as String?) ?? 'COD',
+          (r['catatan'] as String?) ?? '',
+          <String>['${tgl()}, ${jam()} - Pesanan dari Supabase'],
+        );
+        o.pemesanId = r['user_id'] as String?;
+        baru.add(o);
+      }
+      pesanan
+        ..clear()
+        ..addAll(baru);
+      notifyListeners();
+    } catch (e) {
+      debugPrint('GAGAL MUAT PESANAN: $e');
+    }
+  }
+
+  Future<void> muatUlasan() async {
+    try {
+      final rows = await Svc.ulasan();
+      final baru = <Ulasan>[];
+      for (final r in rows) {
+        final barangId = (r['barang_id'] as num?)?.toInt();
+        if (barangId == null) continue;
+        final userData = r['users'];
+        final nama = userData is Map ? userData['nama'] as String? : null;
+        if (nama != null) {
+          final existing = users.where((u) => u.nama == nama).toList();
+          if (existing.isEmpty) {
+            users.add(
+              User(
+                users.length + 1,
+                nama,
+                userData['email'] as String? ?? '',
+                'pembeli',
+                '',
+              ),
+            );
+          }
+        }
+        final pemesanList = users.where((u) => u.nama == nama).toList();
+        final pemesan = pemesanList.isEmpty ? null : pemesanList.first;
+        baru.add(
+          Ulasan(
+            barangId,
+            pemesan?.id ?? app.user?.id ?? 1,
+            (r['rating'] as num).toInt(),
+            (r['komentar'] as String?) ?? '',
+            authUserId: r['user_id'] as String?,
+            fotoUrl: r['foto_url'] as String?,
+          ),
+        );
+      }
+      ulasan
+        ..clear()
+        ..addAll(baru);
+      notifyListeners();
+    } catch (e) {
+      debugPrint('GAGAL MUAT ULASAN: $e');
+    }
+  }
+
+  Future<void> muatAlamat() async {
+    if (Svc.idSaya == null) {
+      alamat.clear();
+      notifyListeners();
+      return;
+    }
+    try {
+      final rows = await Svc.alamat();
+      final baru = <Alamat>[];
+      for (final r in rows) {
+        baru.add(
+          Alamat(
+            (r['id'] as num).toInt(),
+            (r['nama_penerima'] ?? r['nama']) as String,
+            (r['no_hp'] ?? '') as String,
+            [
+                  r['provinsi'],
+                  r['kabupaten_kota'],
+                  r['kecamatan'],
+                  r['kelurahan_desa'],
+                  r['kode_pos'],
+                ]
+                .where((v) => v != null && v.toString().trim().isNotEmpty)
+                .join(', '),
+            (r['alamat_lengkap'] ?? '') as String,
+            (r['catatan'] ?? '') as String,
+            (r['label'] ?? 'Rumah') as String,
+            r['is_default'] == true,
+            userId: r['user_id'] as String?,
+          ),
+        );
+      }
+      alamat
+        ..clear()
+        ..addAll(baru);
+      notifyListeners();
+    } catch (e) {
+      debugPrint('GAGAL MUAT ALAMAT: $e');
+      alamat.clear();
+      notifyListeners();
     }
   }
 }
@@ -445,13 +638,17 @@ class Root extends StatelessWidget {
       case 'login':
         return 'Masuk';
       case 'register':
-        return 'Daftar Pembeli';
+        return 'Daftar Akun';
       case 'home':
         return 'Beranda';
       case 'detail':
         return 'Detail Barang';
       case 'order':
         return 'Konfirmasi Pesanan';
+      case 'address':
+        return 'Alamat Baru';
+      case 'profile':
+        return 'Profil';
       case 'orders':
         return app.admin ? 'Semua Pesanan' : 'Daftar Pesanan';
       case 'odetail':
@@ -478,6 +675,10 @@ class Root extends StatelessWidget {
         return DetailPage(r.id!);
       case 'order':
         return OrderPage(r.id!);
+      case 'address':
+        return const AddressPage();
+      case 'profile':
+        return const ProfilePage();
       case 'orders':
         return const OrdersPage();
       case 'odetail':
@@ -504,9 +705,14 @@ class Root extends StatelessWidget {
         ),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: kPlum),
-          onPressed: () {
+          onPressed: () async {
             Navigator.pop(d);
+            await Svc.keluar();
             app.user = null;
+            await app.muatBarang();
+            await app.muatPesanan();
+            await app.muatUlasan();
+            await app.muatAlamat();
             app.tab('login');
           },
           child: const Text('Ya, Keluar'),
@@ -521,15 +727,19 @@ class Root extends StatelessWidget {
             Tb('dash', 'Dashboard', Icons.dashboard_outlined),
             Tb('items', 'Barang', Icons.inventory_2_outlined),
             Tb('orders', 'Pesanan', Icons.receipt_long_outlined),
+            Tb('profile', 'Profil', Icons.person_outline),
             Tb('out', 'Keluar', Icons.logout),
           ]
         : const [
             Tb('home', 'Barang', Icons.storefront_outlined),
             Tb('orders', 'Pesanan', Icons.receipt_long_outlined),
+            Tb('profile', 'Profil', Icons.person_outline),
             Tb('out', 'Keluar', Icons.logout),
           ];
     var active = route;
     if (route == 'detail' || route == 'order') active = 'home';
+    if (route == 'address') active = 'home';
+    if (route == 'profile') active = 'profile';
     if (route == 'odetail') active = 'orders';
     if (route == 'form') active = 'items';
     return Container(
@@ -580,6 +790,8 @@ class Root extends StatelessWidget {
         'dash',
         'items',
         'orders',
+        'address',
+        'profile',
       ].contains(r.name);
       return Scaffold(
         body: SafeArea(
@@ -645,8 +857,9 @@ class _LoginState extends State<LoginPage> {
   final e = TextEditingController(), p = TextEditingController();
   bool penjual = false, hide = true;
   String err = '';
+  bool loading = false;
 
-  void masuk() {
+  Future<void> masuk() async {
     final em = e.text.trim().toLowerCase(), pw = p.text;
     String m = '';
     if (em.isEmpty || pw.isEmpty) {
@@ -663,22 +876,37 @@ class _LoginState extends State<LoginPage> {
       return;
     }
     final role = penjual ? 'admin' : 'pembeli';
-    final found = app.users
-        .where((x) => x.email == em && x.role == role)
-        .toList();
-    if (found.isEmpty) {
-      setState(
-        () => err = penjual
-            ? 'Akun penjual tidak ditemukan'
-            : 'Akun belum terdaftar, silakan daftar dulu',
-      );
+    setState(() {
+      loading = true;
+      err = '';
+    });
+
+    final loginErr = await Svc.masuk(em, pw, role);
+    if (!mounted) return;
+    if (loginErr != null) {
+      setState(() {
+        loading = false;
+        err = loginErr;
+      });
       return;
     }
-    if (found.first.password != pw) {
-      setState(() => err = 'Password salah');
-      return;
-    }
-    app.user = found.first;
+
+    final profile = await Svc.sesiAktif();
+    if (!mounted) return;
+    final nama = profile?['nama'] as String? ?? em.split('@').first;
+    app.user = User(
+      1,
+      nama,
+      em,
+      role,
+      pw,
+      telepon: profile?['telepon'] as String?,
+    );
+    await app.muatBarang();
+    await app.muatPesanan();
+    await app.muatUlasan();
+    await app.muatAlamat();
+    setState(() => loading = false);
     app.tab(penjual ? 'dash' : 'home');
   }
 
@@ -769,11 +997,11 @@ class _LoginState extends State<LoginPage> {
           ),
         ),
       const SizedBox(height: 16),
-      btn('Masuk', masuk),
+      btn(loading ? 'Memproses...' : 'Masuk', loading ? () {} : masuk),
       Center(
         child: TextButton(
           onPressed: () => app.go('register'),
-          child: const Text('Belum punya akun? Daftar sebagai pembeli'),
+          child: const Text('Belum punya akun? Daftar akun baru'),
         ),
       ),
     ],
@@ -792,8 +1020,10 @@ class _RegState extends State<RegisterPage> {
       e = TextEditingController(),
       p = TextEditingController();
   String err = '';
+  bool penjual = false;
+  bool loading = false;
 
-  void daftar() {
+  Future<void> daftar() async {
     final nama = n.text.trim(), em = e.text.trim().toLowerCase(), pw = p.text;
     String m = '';
     if (nama.isEmpty) {
@@ -804,15 +1034,30 @@ class _RegState extends State<RegisterPage> {
       m = 'Password hanya boleh angka';
     } else if (pw.length != 6) {
       m = 'Password harus tepat 6 angka';
-    } else if (app.users.any((x) => x.email == em)) {
-      m = 'Email sudah terdaftar';
     }
     if (m.isNotEmpty) {
       setState(() => err = m);
       return;
     }
-    app.users.add(User(app.users.length + 1, nama, em, 'pembeli', pw));
-    toast(context, 'Akun pembeli dibuat. Silakan masuk.');
+    setState(() {
+      loading = true;
+      err = '';
+    });
+    final role = penjual ? 'admin' : 'pembeli';
+    final daftarErr = await Svc.daftar(nama, em, pw, role: role);
+    if (!mounted) return;
+    if (daftarErr != null) {
+      setState(() {
+        loading = false;
+        err = daftarErr;
+      });
+      return;
+    }
+    setState(() => loading = false);
+    toast(
+      context,
+      'Akun ${penjual ? "penjual" : "pembeli"} dibuat. Silakan masuk.',
+    );
     app.pop();
   }
 
@@ -824,6 +1069,24 @@ class _RegState extends State<RegisterPage> {
       TextField(
         controller: n,
         decoration: deco('Nama lengkap', icon: Icons.person_outline),
+      ),
+      label('Daftar sebagai'),
+      Row(
+        children: [
+          ChoiceChip(
+            label: const Text('Penjual'),
+            selected: penjual,
+            selectedColor: kPink,
+            onSelected: (_) => setState(() => penjual = true),
+          ),
+          const SizedBox(width: 8),
+          ChoiceChip(
+            label: const Text('Pembeli'),
+            selected: !penjual,
+            selectedColor: kPink,
+            onSelected: (_) => setState(() => penjual = false),
+          ),
+        ],
       ),
       label('Email'),
       TextField(
@@ -850,7 +1113,7 @@ class _RegState extends State<RegisterPage> {
           ),
         ),
       const SizedBox(height: 24),
-      btn('Daftar', daftar),
+      btn(loading ? 'Memproses...' : 'Daftar', loading ? () {} : daftar),
     ],
   );
 }
@@ -995,6 +1258,18 @@ class DetailPage extends StatelessWidget {
                   ],
                 ),
                 Text(x.komentar),
+                if (x.fotoUrl != null) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.network(
+                      x.fotoUrl!,
+                      height: 140,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1011,6 +1286,282 @@ class DetailPage extends StatelessWidget {
 }
 
 // ================= KONFIRMASI / BUAT PESANAN =================
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({super.key});
+  @override
+  State<ProfilePage> createState() => _ProfileState();
+}
+
+class _ProfileState extends State<ProfilePage> {
+  late final TextEditingController nama;
+  late final TextEditingController telepon;
+  String err = '';
+  bool menyimpan = false;
+
+  @override
+  void initState() {
+    super.initState();
+    nama = TextEditingController(text: app.user?.nama ?? '');
+    telepon = TextEditingController(text: app.user?.telepon ?? '');
+  }
+
+  @override
+  void dispose() {
+    nama.dispose();
+    telepon.dispose();
+    super.dispose();
+  }
+
+  Future<void> simpan() async {
+    if (nama.text.trim().isEmpty || telepon.text.trim().isEmpty) {
+      setState(() => err = 'Nama dan nomor HP wajib diisi');
+      return;
+    }
+    setState(() {
+      menyimpan = true;
+      err = '';
+    });
+    final error = await Svc.perbaruiProfil(
+      nama.text.trim(),
+      telepon.text.trim(),
+    );
+    if (!mounted) return;
+    if (error != null) {
+      setState(() {
+        menyimpan = false;
+        err = error;
+      });
+      return;
+    }
+    app.user?.nama = nama.text.trim();
+    app.user?.telepon = telepon.text.trim();
+    setState(() => menyimpan = false);
+    app.refresh();
+    toast(context, 'Profil berhasil diperbarui');
+  }
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      Center(
+        child: CircleAvatar(
+          radius: 42,
+          backgroundColor: kPink,
+          child: Text(
+            (app.user?.nama ?? 'U').substring(0, 1).toUpperCase(),
+            style: const TextStyle(
+              color: kPlum,
+              fontSize: 34,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 18),
+      label('Nama'),
+      TextField(controller: nama, decoration: deco('Nama lengkap')),
+      label('Email'),
+      TextField(
+        enabled: false,
+        controller: TextEditingController(text: app.user?.email ?? ''),
+        decoration: deco('Email'),
+      ),
+      label('Nomor HP'),
+      TextField(
+        controller: telepon,
+        keyboardType: TextInputType.phone,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        decoration: deco('Nomor telepon'),
+      ),
+      if (err.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Text(err, style: const TextStyle(color: Colors.red)),
+        ),
+      const SizedBox(height: 14),
+      btn(
+        menyimpan ? 'Menyimpan...' : 'Simpan Profil',
+        menyimpan ? () {} : simpan,
+        dark: true,
+      ),
+      const SizedBox(height: 22),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Text('Daftar Alamat', style: bold),
+          TextButton(
+            onPressed: () => app.go('address'),
+            child: const Text('Tambah'),
+          ),
+        ],
+      ),
+      if (app.alamat.isEmpty) box(const Text('Belum ada alamat tersimpan')),
+      ...app.alamat.map(
+        (a) => box(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.location_on_outlined, color: kRose),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${a.label}${a.utama ? ' - Utama' : ''}', style: bold),
+                    Text(a.ringkas, style: small),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+class AddressPage extends StatefulWidget {
+  const AddressPage({super.key});
+  @override
+  State<AddressPage> createState() => _AddressState();
+}
+
+class _AddressState extends State<AddressPage> {
+  final wilayah = TextEditingController();
+  final jalan = TextEditingController();
+  final detail = TextEditingController();
+  final nama = TextEditingController();
+  final telepon = TextEditingController();
+  String labelAlamat = 'Rumah';
+  bool utama = false;
+  bool menyimpan = false;
+  String err = '';
+
+  @override
+  void initState() {
+    super.initState();
+    nama.text = app.user?.nama ?? '';
+    telepon.text = app.user?.telepon ?? '';
+  }
+
+  Future<void> simpan() async {
+    if (wilayah.text.trim().isEmpty ||
+        jalan.text.trim().isEmpty ||
+        nama.text.trim().isEmpty ||
+        telepon.text.trim().isEmpty) {
+      setState(
+        () => err = 'Alamat, nama penerima, dan nomor telepon wajib diisi',
+      );
+      return;
+    }
+    setState(() {
+      err = '';
+      menyimpan = true;
+    });
+    final error = await Svc.simpanAlamat({
+      'nama_penerima': nama.text.trim(),
+      'no_hp': telepon.text.trim(),
+      'alamat_lengkap':
+          '${jalan.text.trim()}${detail.text.trim().isEmpty ? '' : ', ${detail.text.trim()}'}',
+      'provinsi': wilayah.text.trim(),
+      'kabupaten_kota': '',
+      'kecamatan': '',
+      'kelurahan_desa': '',
+      'kode_pos': '',
+      'catatan': detail.text.trim(),
+      'label': labelAlamat,
+      'is_default': utama,
+    });
+    if (!mounted) return;
+    if (error != null) {
+      setState(() {
+        menyimpan = false;
+        err = error;
+      });
+      return;
+    }
+    await app.muatAlamat();
+    if (!mounted) return;
+    toast(context, 'Alamat berhasil disimpan');
+    app.pop();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      TextField(decoration: deco('Cari alamatmu di sini', icon: Icons.search)),
+      const SizedBox(height: 18),
+      const Text('Alamat', style: bold),
+      const SizedBox(height: 8),
+      TextField(
+        controller: wilayah,
+        decoration: deco('Provinsi, Kota, Kecamatan, Kode Pos'),
+      ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: jalan,
+        decoration: deco('Nama Jalan, Gedung, No. Rumah'),
+      ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: detail,
+        maxLines: 2,
+        decoration: deco('Detail Lainnya (Cth: Blok / Unit No.)'),
+      ),
+      const SizedBox(height: 18),
+      const Text('Informasi Penerima', style: bold),
+      const SizedBox(height: 8),
+      TextField(controller: nama, decoration: deco('Nama Lengkap')),
+      const SizedBox(height: 10),
+      TextField(
+        controller: telepon,
+        keyboardType: TextInputType.phone,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        decoration: deco('Nomor Telepon'),
+      ),
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          const Expanded(child: Text('Atur sebagai Alamat Utama', style: bold)),
+          Switch(
+            value: utama,
+            activeColor: kRose,
+            onChanged: (v) => setState(() => utama = v),
+          ),
+        ],
+      ),
+      label('Tandai Sebagai'),
+      Row(
+        children: ['Kantor', 'Rumah'].map((v) {
+          final selected = labelAlamat == v;
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: Text(v),
+              selected: selected,
+              selectedColor: kPink,
+              onSelected: (_) => setState(() => labelAlamat = v),
+            ),
+          );
+        }).toList(),
+      ),
+      if (err.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Text(err, style: const TextStyle(color: Colors.red)),
+        ),
+      const SizedBox(height: 16),
+      btn(
+        menyimpan ? 'Menyimpan...' : 'Simpan',
+        menyimpan ? () {} : simpan,
+        dark: true,
+      ),
+    ],
+  );
+}
+
 class OrderPage extends StatefulWidget {
   final int id;
   const OrderPage(this.id, {super.key});
@@ -1020,7 +1571,10 @@ class OrderPage extends StatefulWidget {
 
 class _OrderState extends State<OrderPage> {
   int j = 1;
+  int? alamatDipilihId;
   String metode = 'COD', err = '';
+  bool proteksi = false;
+  String pengiriman = 'Hemat';
   final cat = TextEditingController();
   static const banks = [
     ['BRI', 'Bank BRI', 'No. Rek 1234-5678-9012'],
@@ -1028,6 +1582,71 @@ class _OrderState extends State<OrderPage> {
     ['BCA', 'Bank BCA', 'No. Rek 8765-4321-00'],
   ];
   Barang get b => app.barangById(widget.id)!;
+
+  @override
+  void initState() {
+    super.initState();
+    final utama = app.alamat.where((a) => a.utama).toList();
+    alamatDipilihId = utama.isNotEmpty ? utama.first.id : null;
+  }
+
+  void pilihAlamat() {
+    if (app.alamat.isEmpty) {
+      app.go('address');
+      return;
+    }
+    showModalBottomSheet(
+      context: context,
+      builder: (d) => SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          shrinkWrap: true,
+          children: [
+            const Text(
+              'Pilih Alamat',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 10),
+            ...app.alamat.map(
+              (a) => box(
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Radio<int>(
+                      value: a.id,
+                      groupValue: alamatDipilihId,
+                      onChanged: (_) {},
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${a.label}${a.utama ? ' - Utama' : ''}',
+                            style: bold,
+                          ),
+                          Text(a.ringkas, style: small),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                onTap: () {
+                  setState(() => alamatDipilihId = a.id);
+                  Navigator.pop(d);
+                },
+              ),
+            ),
+            btn('Tambah Alamat Baru', () {
+              Navigator.pop(d);
+              app.go('address');
+            }, outline: true),
+          ],
+        ),
+      ),
+    );
+  }
 
   void pilih(String m) {
     if (m == 'COD') {
@@ -1101,29 +1720,32 @@ class _OrderState extends State<OrderPage> {
     }
   }
 
-  void buat() {
+  Future<void> buat() async {
     if (j < 1 || j > b.stok) {
       setState(() => err = 'Jumlah harus 1 sampai ${b.stok} (sesuai stok)');
       return;
     }
-    final id = app.pesanan.isEmpty
-        ? 1
-        : app.pesanan.map((x) => x.id).reduce((a, c) => a > c ? a : c) + 1;
-    app.pesanan.add(
-      Pesanan(
-        id,
-        app.user!.id,
-        b.id,
-        j,
-        b.harga * j,
-        tgl(),
-        'Dipesan',
-        metode,
-        cat.text.trim(),
-        <String>['${tgl()}, ${jam()} - Pesanan dibuat'],
-      ),
-    );
-    b.stok -= j;
+    final alamatDipilih = app.alamat
+        .where((a) => a.id == alamatDipilihId)
+        .toList();
+    if (alamatDipilih.isEmpty) {
+      setState(() => err = 'Lengkapi alamat penerima terlebih dahulu');
+      app.go('address');
+      return;
+    }
+    final a = alamatDipilih.first;
+    final catatanAlamat =
+        'Alamat: ${a.ringkas} | ${cat.text.trim()}'
+        '${proteksi ? ' | Proteksi kerusakan Rp500' : ''}'
+        ' | Pengiriman: $pengiriman';
+    final error = await Svc.buatPesanan(b.id, j, catatanAlamat);
+    if (!mounted) return;
+    if (error != null) {
+      setState(() => err = error);
+      return;
+    }
+    await app.muatPesanan();
+    await app.muatBarang();
     toast(context, 'Pesanan dibuat. Menunggu konfirmasi penjual.');
     app.tab('orders');
   }
@@ -1150,9 +1772,46 @@ class _OrderState extends State<OrderPage> {
   @override
   Widget build(BuildContext context) {
     final s = app.users.firstWhere((x) => x.role == 'admin');
+    final alamatDipilih = app.alamat
+        .where((a) => a.id == alamatDipilihId)
+        .toList();
+    final alamatUtama = alamatDipilih.isNotEmpty
+        ? alamatDipilih
+        : app.alamat.where((a) => a.utama).toList();
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        box(
+          alamatUtama.isEmpty
+              ? const Row(
+                  children: [
+                    Icon(Icons.location_on, color: kRose),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text('Belum ada alamat penerima', style: bold),
+                    ),
+                    Icon(Icons.chevron_right),
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.location_on, color: kRose),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(alamatUtama.first.label, style: bold),
+                          Text(alamatUtama.first.ringkas, style: small),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right),
+                  ],
+                ),
+          onTap: pilihAlamat,
+        ),
         box(
           Row(
             children: [
@@ -1198,11 +1857,55 @@ class _OrderState extends State<OrderPage> {
         opt('Transfer Bank', 'Pilih bank'),
         opt('QRIS', 'Scan QR'),
         Text('Dipilih: $metode', style: small),
+        label('Proteksi Kerusakan'),
+        box(
+          Row(
+            children: [
+              Checkbox(
+                value: proteksi,
+                onChanged: (v) => setState(() => proteksi = v ?? false),
+              ),
+              const Expanded(child: Text('Proteksi kerusakan')),
+              const Text('Rp500'),
+            ],
+          ),
+        ),
         label('Catatan untuk penjual (opsional)'),
         TextField(
           controller: cat,
           maxLines: 2,
           decoration: deco('Contoh: COD di kampus'),
+        ),
+        label('Opsi Pengiriman'),
+        box(
+          Row(
+            children: [
+              Radio<String>(
+                value: 'Hemat',
+                groupValue: pengiriman,
+                activeColor: kRose,
+                onChanged: (v) => setState(() => pengiriman = v ?? 'Hemat'),
+              ),
+              const Expanded(child: Text('Hemat')),
+              const Text('Rp5.000'),
+            ],
+          ),
+          onTap: () => setState(() => pengiriman = 'Hemat'),
+        ),
+        box(
+          Row(
+            children: [
+              Radio<String>(
+                value: 'Reguler',
+                groupValue: pengiriman,
+                activeColor: kRose,
+                onChanged: (v) => setState(() => pengiriman = v ?? 'Reguler'),
+              ),
+              const Expanded(child: Text('Reguler')),
+              const Text('Rp8.000'),
+            ],
+          ),
+          onTap: () => setState(() => pengiriman = 'Reguler'),
         ),
         const SizedBox(height: 12),
         Row(
@@ -1210,7 +1913,11 @@ class _OrderState extends State<OrderPage> {
           children: [
             const Text('Total'),
             Text(
-              rp(b.harga * j),
+              rp(
+                b.harga * j +
+                    (pengiriman == 'Hemat' ? 5000 : 8000) +
+                    (proteksi ? 500 : 0),
+              ),
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
             ),
           ],
@@ -1251,7 +1958,9 @@ class _OrdersState extends State<OrdersPage> {
   Widget build(BuildContext context) {
     var list = app.admin
         ? app.pesanan.toList()
-        : app.pesanan.where((o) => o.userId == app.user!.id).toList();
+        : app.pesanan
+              .where((o) => o.pemesanId == null || o.pemesanId == Svc.idSaya)
+              .toList();
     if (f == 'Berjalan') {
       list = list
           .where((o) => o.status == 'Dipesan' || o.status == 'Dikonfirmasi')
@@ -1290,7 +1999,9 @@ class _OrdersState extends State<OrdersPage> {
           if (b == null) return const SizedBox();
           final nm = app.userById(o.userId)?.nama ?? '';
           final reviewed = app.ulasan.any(
-            (x) => x.barangId == o.barangId && x.userId == o.userId,
+            (x) =>
+                x.barangId == o.barangId &&
+                (x.authUserId == o.pemesanId || x.userId == o.userId),
           );
           return box(
             Column(
@@ -1358,24 +2069,76 @@ class _ODState extends State<OrderDetailPage> {
   int rating = 5;
   final kom = TextEditingController();
   String err = '';
+  XFile? fotoUlasan;
+  Uint8List? fotoUlasanBytes;
   static const steps = ['Dipesan', 'Dikonfirmasi', 'Selesai'];
 
-  void maju(Pesanan o) {
+  Future<void> maju(Pesanan o) async {
     final i = steps.indexOf(o.status);
     if (i < 0 || i >= 2) return;
-    o.status = steps[i + 1];
-    o.riwayat.add(
-      '${tgl()}, ${jam()} - ${o.status == 'Dikonfirmasi' ? 'Dikonfirmasi penjual' : 'Pesanan selesai'}',
-    );
-    app.refresh();
+    final error = await Svc.majuStatus(o.id);
+    if (!mounted) return;
+    if (error != null) {
+      setState(() => err = error);
+      return;
+    }
+    await app.muatPesanan();
+    await app.muatBarang();
   }
 
-  void kirim(Pesanan o) {
+  Future<void> ambilFotoUlasan() async {
+    try {
+      final foto = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1280,
+        imageQuality: 75,
+      );
+      if (foto == null) return;
+      final bytes = await foto.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        fotoUlasan = foto;
+        fotoUlasanBytes = bytes;
+        err = '';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => err = 'Foto tidak dapat dipilih: $e');
+    }
+  }
+
+  Future<void> kirim(Pesanan o) async {
     if (kom.text.trim().isEmpty) {
       setState(() => err = 'Komentar wajib diisi');
       return;
     }
-    app.ulasan.add(Ulasan(o.barangId, o.userId, rating, kom.text.trim()));
+    if (kom.text.trim().length < 50) {
+      setState(() => err = 'Ulasan minimal 50 karakter');
+      return;
+    }
+    setState(() => err = '');
+    String? fotoUrl;
+    if (fotoUlasan != null) {
+      try {
+        fotoUrl = await Svc.uploadFotoUlasan(fotoUlasan!);
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => err = 'Gagal mengunggah foto ulasan: $e');
+        return;
+      }
+    }
+    final error = await Svc.tambahUlasan(
+      o.barangId,
+      rating,
+      kom.text.trim(),
+      fotoUrl: fotoUrl,
+    );
+    if (!mounted) return;
+    if (error != null) {
+      setState(() => err = error);
+      return;
+    }
+    await app.muatUlasan();
     toast(context, 'Ulasan terkirim. Terima kasih!');
     app.refresh();
   }
@@ -1387,7 +2150,9 @@ class _ODState extends State<OrderDetailPage> {
     final u = app.userById(o.userId);
     final cur = steps.indexOf(o.status);
     final reviewed = app.ulasan.any(
-      (x) => x.barangId == o.barangId && x.userId == o.userId,
+      (x) =>
+          x.barangId == o.barangId &&
+          (x.authUserId == o.pemesanId || x.userId == o.userId),
     );
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1500,7 +2265,53 @@ class _ODState extends State<OrderDetailPage> {
             '★',
           ], (v) => setState(() => rating = v.length)),
           const SizedBox(height: 8),
-          TextField(controller: kom, decoration: deco('Komentar')),
+          const Text('Tambah foto', style: bold),
+          const SizedBox(height: 6),
+          InkWell(
+            onTap: ambilFotoUlasan,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              height: 140,
+              width: double.infinity,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: kBlush,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: kLine, style: BorderStyle.solid),
+              ),
+              child: fotoUlasanBytes == null
+                  ? const Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.camera_alt_outlined, size: 38, color: kRose),
+                        SizedBox(height: 8),
+                        Text('Pilih foto ulasan'),
+                      ],
+                    )
+                  : ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.memory(
+                        fotoUlasanBytes!,
+                        fit: BoxFit.cover,
+                        width: double.infinity,
+                        height: 140,
+                      ),
+                    ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text('Tulis ulasan minimal 50 karakter', style: bold),
+          const SizedBox(height: 6),
+          TextField(
+            controller: kom,
+            maxLines: 4,
+            onChanged: (_) => setState(() {}),
+            decoration: deco('Ceritakan pengalamanmu'),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Text('${kom.text.length} karakter', style: small),
+          ),
           if (err.isNotEmpty)
             Text(err, style: const TextStyle(color: Colors.red, fontSize: 12)),
           const SizedBox(height: 8),
@@ -1555,7 +2366,7 @@ class DashPage extends StatelessWidget {
           stat('Total barang', app.barang.length),
           stat(
             'Total pembeli',
-            app.users.where((u) => u.role == 'pembeli').length,
+            app.pesanan.map((o) => o.userId).toSet().length,
           ),
           stat('Dipesan', c('Dipesan')),
           stat('Dikonfirmasi', c('Dikonfirmasi')),
@@ -1802,6 +2613,7 @@ class _FormState extends State<FormPage> {
         'harga': h,
         'stok': s,
         'foto_url': url,
+        'penjual_id': Svc.idSaya,
       };
 
       int idBaru;
